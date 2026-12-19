@@ -1,16 +1,17 @@
 using System.Collections.Generic;
 using Unity.AI.Navigation;
 using UnityEngine;
-using UnityEngine.Rendering;
 using UnityEngine.AI;
+using UnityEngine.Rendering;
 
 [DefaultExecutionOrder(-100)]
 public class PoolroomsGenerator : MonoBehaviour
 {
     [Header("Scene references")]
     public Transform player;
-    public GameObject entity;      // keep INACTIVE in the scene; turned on after the NavMesh is baked
+    public GameObject entity;          // keep INACTIVE in the scene
     public ExitZone exitZone;
+    public IntroCutscene intro;        // drag Intro_cutscene here
 
     [Header("Layout")]
     public int gridX = 5;
@@ -24,18 +25,28 @@ public class PoolroomsGenerator : MonoBehaviour
     [Range(0, 1)] public float poolChance = 0.65f;
     [Range(0, 1)] public float pillarChance = 0.6f;
     public int valveCount = 4;
-    public int seed = 12345;       // 0 = new layout every time you press Play
+    public int seed = 12345;           // 0 = new layout every time
 
-    [Header("Water")]
-    public float waterFullY = 0.45f;
-    public float waterDrainedY = -0.15f;
+    [Header("Arches")]
+    public float archRise = 1.3f;      // how tall the curved part is
+    public int archSteps = 6;          // more steps = smoother arch
+
+    [Header("Sunken pools")]
+    public float rimWidth = 3f;        // dry walkway around the pool
+    public int poolSteps = 4;          // number of levels going down
+    public float stepDrop = 0.28f;     // height of each step (keep under 0.3)
+    public float stepRun = 0.7f;       // width of each step
 
     [Header("Look")]
     public float lightIntensity = 3f;
 
-    class Room { public int x, z, dist = -1; public Vector3 center; }
+    class Room { public int x, z, dist = -1; public Vector3 center; public bool pool; public float floorY; }
 
-    const float TileWorld = 2f;   // the tile texture covers 2 m (4x4 tiles of 0.5 m)
+    const float TileWorld = 2f;
+    const float WaterFullY = -0.25f;
+
+    float PoolDepth => poolSteps * stepDrop;
+    float BasinHalf => roomSize / 2f - rimWidth - (poolSteps - 1) * stepRun;
 
     System.Random rng;
     Transform root;
@@ -45,7 +56,7 @@ public class PoolroomsGenerator : MonoBehaviour
     GameObject hatch;
     readonly List<Transform> waterSlabs = new List<Transform>();
     readonly Dictionary<Vector3, Mesh> meshCache = new Dictionary<Vector3, Mesh>();
-    Material floorMat, wallMat, ceilMat, panelMat, waterMat, valveMat, hubMat, hatchMat;
+    Material floorMat, wallMat, ceilMat, panelMat, waterMat, valveMat, hubMat, hatchMat, copingMat;
 
     void Awake()
     {
@@ -66,9 +77,18 @@ public class PoolroomsGenerator : MonoBehaviour
         surface.BuildNavMesh();
 
         PlaceGameplay();
+        BuildIntro();
     }
 
     // ---------- maze ----------
+    IEnumerable<Room> Neighbours(Room r)
+    {
+        if (r.x < gridX - 1 && doorEast[r.x, r.z]) yield return rooms[r.x + 1, r.z];
+        if (r.x > 0 && doorEast[r.x - 1, r.z]) yield return rooms[r.x - 1, r.z];
+        if (r.z < gridZ - 1 && doorNorth[r.x, r.z]) yield return rooms[r.x, r.z + 1];
+        if (r.z > 0 && doorNorth[r.x, r.z - 1]) yield return rooms[r.x, r.z - 1];
+    }
+
     void BuildMaze()
     {
         rooms = new Room[gridX, gridZ];
@@ -103,7 +123,6 @@ public class PoolroomsGenerator : MonoBehaviour
             stack.Push(next);
         }
 
-        // extra doors make loops so the maze isn't a single path
         for (int x = 0; x < gridX; x++)
             for (int z = 0; z < gridZ; z++)
             {
@@ -111,7 +130,6 @@ public class PoolroomsGenerator : MonoBehaviour
                 if (z < gridZ - 1 && !doorNorth[x, z] && rng.NextDouble() < extraDoorChance) doorNorth[x, z] = true;
             }
 
-        // distances from the start room; the farthest room becomes the exit room
         startRoom = rooms[0, 0];
         startRoom.dist = 0;
         exitRoom = startRoom;
@@ -121,28 +139,23 @@ public class PoolroomsGenerator : MonoBehaviour
         {
             var r = q.Dequeue();
             if (r.dist > exitRoom.dist) exitRoom = r;
-            if (r.x < gridX - 1 && doorEast[r.x, r.z]) Visit(rooms[r.x + 1, r.z], r, q);
-            if (r.x > 0 && doorEast[r.x - 1, r.z]) Visit(rooms[r.x - 1, r.z], r, q);
-            if (r.z < gridZ - 1 && doorNorth[r.x, r.z]) Visit(rooms[r.x, r.z + 1], r, q);
-            if (r.z > 0 && doorNorth[r.x, r.z - 1]) Visit(rooms[r.x, r.z - 1], r, q);
+            foreach (var n in Neighbours(r))
+                if (n.dist < 0) { n.dist = r.dist + 1; q.Enqueue(n); }
         }
     }
 
-    void Visit(Room n, Room from, Queue<Room> q)
-    {
-        if (n.dist >= 0) return;
-        n.dist = from.dist + 1;
-        q.Enqueue(n);
-    }
-
-    // ---------- geometry ----------
+    // ---------- rooms ----------
     void BuildRoom(Room r)
     {
         Vector3 c = r.center;
-        Box("Floor", c + Vector3.down * 0.25f, new Vector3(roomSize, 0.5f, roomSize), floorMat);
+        r.pool = r != startRoom && (r == exitRoom || rng.NextDouble() < poolChance);
+        r.floorY = r.pool ? -PoolDepth : 0f;
+
+        if (r.pool) BuildBasin(c);
+        else Box("Floor", c + Vector3.down * 0.25f, new Vector3(roomSize, 0.5f, roomSize), floorMat);
+
         Box("Ceiling", c + Vector3.up * (wallHeight + 0.25f), new Vector3(roomSize, 0.5f, roomSize), ceilMat);
 
-        // glowing ceiling panels + one soft light per room
         float q = roomSize / 4f;
         foreach (var o in new[] { new Vector3(q, 0, 0), new Vector3(-q, 0, 0), new Vector3(0, 0, q), new Vector3(0, 0, -q) })
             Box("LightPanel", c + o + Vector3.up * (wallHeight - 0.03f), new Vector3(3.5f, 0.06f, 3.5f), panelMat, false);
@@ -157,26 +170,62 @@ public class PoolroomsGenerator : MonoBehaviour
         l.range = roomSize * 0.9f;
         l.shadows = LightShadows.None;
 
-        // square pillars in the corners of the room's quarters (never in front of doors)
+        // pillars: in pools they stand on the pool floor, up through the water
         if (r != startRoom && rng.NextDouble() < pillarChance)
+        {
+            float p = r.pool ? Mathf.Max(1.5f, BasinHalf - 1.5f) : q;
+            float height = wallHeight - r.floorY;
+            float midY = (wallHeight + r.floorY) / 2f;
             for (int sx = -1; sx <= 1; sx += 2)
                 for (int sz = -1; sz <= 1; sz += 2)
-                    Box("Pillar", c + new Vector3(sx * q, wallHeight / 2f, sz * q), new Vector3(1.2f, wallHeight, 1.2f), wallMat);
+                    Box("Pillar", c + new Vector3(sx * p, midY, sz * p), new Vector3(1.2f, height, 1.2f), wallMat);
+        }
 
-        // flooded rooms
-        bool pool = r != startRoom && (r == exitRoom || rng.NextDouble() < poolChance);
-        if (pool)
+        if (r.pool)
         {
-            var w = Box("Water", c + Vector3.up * waterFullY, new Vector3(roomSize - 0.1f, 0.02f, roomSize - 0.1f), waterMat, false);
-            waterSlabs.Add(w.transform);
+            float w = (roomSize / 2f - rimWidth) * 2f - 0.1f;
+            var water = Box("Water", c + Vector3.up * WaterFullY, new Vector3(w, 0.02f, w), waterMat, false);
+            waterSlabs.Add(water.transform);
         }
 
         if (r == exitRoom)
-        {
-            hatch = Box("ExitHatch", c + Vector3.up * 0.04f, new Vector3(4f, 0.08f, 4f), hatchMat, false);
-        }
+            hatch = Box("ExitHatch", c + Vector3.up * (r.floorY + 0.04f), new Vector3(4f, 0.08f, 4f), hatchMat, false);
     }
 
+    // sunken pool: dry rim, then steps going down, then the pool floor
+    void BuildBasin(Vector3 c)
+    {
+        float half = roomSize / 2f;
+        float rimHalf = half - rimWidth;
+        float depth = PoolDepth;
+        float prev = half;
+
+        for (int i = 0; i < poolSteps; i++)
+        {
+            float inner = rimHalf - i * stepRun;
+            float top = -i * stepDrop;
+            Ring(c, prev, inner, top, top + depth + 0.5f, floorMat);
+            prev = inner;
+        }
+        Box("PoolFloor", c + Vector3.down * (depth + 0.25f), new Vector3(prev * 2f, 0.5f, prev * 2f), floorMat);
+
+        // raised lip (coping) around the edge of the pool
+        Ring(c, rimHalf + 0.4f, rimHalf, 0.06f, 0.06f, copingMat);
+    }
+
+    // a square frame made of four boxes
+    void Ring(Vector3 c, float outer, float inner, float top, float thick, Material mat)
+    {
+        float w = outer - inner;
+        float mid = (outer + inner) / 2f;
+        float y = top - thick / 2f;
+        Box("RingS", c + new Vector3(0, y, -mid), new Vector3(outer * 2f, thick, w), mat);
+        Box("RingN", c + new Vector3(0, y, mid), new Vector3(outer * 2f, thick, w), mat);
+        Box("RingW", c + new Vector3(-mid, y, 0), new Vector3(w, thick, inner * 2f), mat);
+        Box("RingE", c + new Vector3(mid, y, 0), new Vector3(w, thick, inner * 2f), mat);
+    }
+
+    // ---------- walls and arches ----------
     void BuildWalls()
     {
         float h = roomSize / 2f;
@@ -198,11 +247,27 @@ public class PoolroomsGenerator : MonoBehaviour
     {
         float L = roomSize + wallThickness;
         if (!door) { Seg(c, alongX, 0, L, 0, wallHeight); return; }
+
         float side = (L - doorWidth) / 2f;
         float off = (doorWidth + side) / 2f;
         Seg(c, alongX, -off, side, 0, wallHeight);
         Seg(c, alongX, off, side, 0, wallHeight);
-        Seg(c, alongX, 0, doorWidth, doorHeight, wallHeight - doorHeight);   // lintel above the doorway
+
+        // stepped arch: the opening narrows row by row following a curve
+        float spring = doorHeight - archRise;
+        float radius = doorWidth / 2f;
+        float rowH = archRise / archSteps;
+        for (int i = 0; i < archSteps; i++)
+        {
+            float t = ((i + 0.5f) * rowH) / archRise;
+            float halfOpen = radius * Mathf.Sqrt(1f - t * t);
+            float w = radius - halfOpen;
+            if (w < 0.01f) continue;
+            float mid = halfOpen + w / 2f;
+            Seg(c, alongX, -mid, w, spring + i * rowH, rowH);
+            Seg(c, alongX, mid, w, spring + i * rowH, rowH);
+        }
+        Seg(c, alongX, 0, doorWidth, doorHeight, wallHeight - doorHeight);   // wall above the arch
     }
 
     void Seg(Vector3 c, bool alongX, float offset, float length, float yBottom, float height)
@@ -212,6 +277,7 @@ public class PoolroomsGenerator : MonoBehaviour
         Box("Wall", pos, size, wallMat);
     }
 
+    // ---------- valves ----------
     void PlaceValves()
     {
         var candidates = new List<Room>();
@@ -223,7 +289,7 @@ public class PoolroomsGenerator : MonoBehaviour
         }
         int count = Mathf.Min(valveCount, candidates.Count);
         for (int i = 0; i < count; i++)
-            MakeValve(candidates[i].center + new Vector3(roomSize / 2f - 1.6f, 0, roomSize / 4f + 1.5f));
+            MakeValve(candidates[i].center + new Vector3(roomSize / 2f - rimWidth / 2f, 0, roomSize / 4f + 1.5f));
     }
 
     void MakeValve(Vector3 p)
@@ -260,12 +326,13 @@ public class PoolroomsGenerator : MonoBehaviour
             var cc = player.GetComponent<CharacterController>();
             if (cc) cc.enabled = false;
             player.position = startRoom.center + Vector3.up * 1.1f;
+            player.rotation = Quaternion.identity;
             if (cc) cc.enabled = true;
         }
 
         if (exitZone)
         {
-            exitZone.transform.position = exitRoom.center + Vector3.up * 1.5f;
+            exitZone.transform.position = exitRoom.center + Vector3.up * (exitRoom.floorY + 1.5f);
             exitZone.transform.rotation = Quaternion.identity;
             var bc = exitZone.GetComponent<BoxCollider>();
             if (bc) { bc.isTrigger = true; bc.center = Vector3.zero; bc.size = new Vector3(3.5f, 3f, 3.5f); }
@@ -276,13 +343,13 @@ public class PoolroomsGenerator : MonoBehaviour
         drain.waterMaterial = waterMat;
         drain.exitZone = exitZone;
         drain.exitHatch = hatch;
-        drain.fullY = waterFullY;
-        drain.drainedY = waterDrainedY;
+        drain.fullY = WaterFullY;
+        drain.drainedY = -PoolDepth - 0.3f;      // below the pool floor, so it is hidden when drained
+        drain.drainSpeed = 0.09f;
         if (hatch) hatch.SetActive(false);
 
         if (entity)
         {
-            // patrol every room in a random order
             var list = new List<Room>();
             foreach (var r in rooms) list.Add(r);
             for (int i = list.Count - 1; i > 0; i--)
@@ -295,19 +362,80 @@ public class PoolroomsGenerator : MonoBehaviour
             {
                 var g = new GameObject("Patrol_" + i);
                 g.transform.SetParent(root, false);
-                g.transform.position = list[i].center;
+                g.transform.position = list[i].center + Vector3.up * list[i].floorY;
                 pts[i] = g.transform;
             }
             var ai = entity.GetComponent<EntityAI>();
             if (ai) ai.patrolPoints = pts;
 
-            // spawn it in a room roughly halfway through the maze
             Room spawn = exitRoom;
             foreach (var r in rooms)
                 if (r != startRoom && r != exitRoom && r.dist >= Mathf.Max(2, exitRoom.dist / 2)) { spawn = r; break; }
-            entity.transform.position = spawn.center + Vector3.up * 0.1f;
+            entity.transform.position = spawn.center + Vector3.up * (spawn.floorY + 0.1f);
             entity.SetActive(true);
         }
+    }
+
+    // ---------- intro: fly through the maze and end at the player ----------
+    void BuildIntro()
+    {
+        if (intro == null || player == null) return;
+        if (intro.playerCamera == null) intro.playerCamera = player.GetComponentInChildren<Camera>();
+        if (intro.player == null) intro.player = player.GetComponent<PlayerController>();
+        if (intro.playerCamera == null) return;
+
+        // route from the exit room back to the start room
+        var route = new List<Room> { exitRoom };
+        Room cur = exitRoom;
+        while (cur != startRoom)
+        {
+            Room prev = null;
+            foreach (var n in Neighbours(cur)) if (n.dist == cur.dist - 1) { prev = n; break; }
+            if (prev == null) break;
+            route.Add(prev);
+            cur = prev;
+        }
+
+        int keep = Mathf.Min(4, route.Count);
+        if (keep < 2) return;
+
+        var positions = new List<Vector3>();
+        for (int i = route.Count - keep; i < route.Count; i++)
+        {
+            float y = (i == route.Count - keep) ? 0.6f : 1.7f;   // first shot skims the water
+            positions.Add(route[i].center + Vector3.up * y);
+        }
+        positions[positions.Count - 1] = intro.playerCamera.transform.position;   // finish at the player's eyes
+
+        var pts = new Transform[positions.Count];
+        for (int i = 0; i < positions.Count; i++)
+        {
+            var g = new GameObject("IntroWP_" + i);
+            g.transform.SetParent(root, false);
+            g.transform.position = positions[i];
+            if (i < positions.Count - 1)
+            {
+                Vector3 dir = positions[i + 1] - positions[i];
+                dir.y *= 0.15f;
+                g.transform.rotation = Quaternion.LookRotation(dir.normalized);
+            }
+            else g.transform.rotation = Quaternion.identity;     // same as the player's starting view
+            pts[i] = g.transform;
+        }
+
+        string[] lines =
+        {
+            "You wake up. Warm air. Wet tile. A hum behind the walls.",
+            "The pools never end. Something is walking through them.",
+            "Turn the valves. Drain the pool. Find the way out."
+        };
+        int legs = positions.Count - 1;
+        var captions = new string[legs];
+        for (int i = 0; i < legs; i++) captions[i] = lines[lines.Length - legs + i];
+
+        intro.waypoints = pts;
+        intro.captions = captions;
+        intro.secondsPerLeg = 4.5f;
     }
 
     // ---------- look ----------
@@ -327,6 +455,7 @@ public class PoolroomsGenerator : MonoBehaviour
         floorMat = MakeMat(Color.white, tileTex, 0.8f);
         wallMat = MakeMat(new Color(0.95f, 0.97f, 0.98f), tileTex, 0.35f);
         ceilMat = MakeMat(new Color(0.85f, 0.88f, 0.9f), tileTex, 0.1f);
+        copingMat = MakeMat(new Color(0.72f, 0.88f, 0.95f), tileTex, 0.7f);
         valveMat = MakeMat(new Color(0.8f, 0.1f, 0.1f), null, 0.4f);
         hubMat = MakeMat(new Color(0.95f, 0.75f, 0.1f), null, 0.4f);
 
@@ -398,7 +527,7 @@ public class PoolroomsGenerator : MonoBehaviour
         return tex;
     }
 
-    // ---------- box helper (UVs are in meters so tiles never stretch) ----------
+    // ---------- box helper (UVs in meters so tiles never stretch) ----------
     GameObject Box(string name, Vector3 pos, Vector3 size, Material mat, bool collider = true)
     {
         var go = new GameObject(name);
