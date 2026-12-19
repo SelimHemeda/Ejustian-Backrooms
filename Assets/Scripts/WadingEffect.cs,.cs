@@ -3,6 +3,7 @@ using UnityEngine;
 public class WadingEffect : MonoBehaviour
 {
     public float wadeMultiplier = 0.6f;
+    public bool IsWading { get; private set; }
 
     PlayerController pc;
     CharacterController cc;
@@ -26,7 +27,7 @@ public class WadingEffect : MonoBehaviour
             float feet = cc.bounds.min.y;
             foreach (var w in drain.water)
             {
-                if (w == null || w.position.y <= drain.drainedY + 0.1f) continue;   // drained
+                if (w == null || w.position.y <= drain.drainedY + 0.1f) continue;
                 var r = w.GetComponent<Renderer>();
                 if (r == null) continue;
                 var b = r.bounds;
@@ -36,6 +37,7 @@ public class WadingEffect : MonoBehaviour
             }
         }
 
+        IsWading = wading;
         float m = wading ? wadeMultiplier : 1f;
         pc.walkSpeed = baseWalk * m;
         pc.sprintSpeed = baseSprint * m;
