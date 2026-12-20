@@ -34,6 +34,7 @@ public class GameManager : MonoBehaviour
     public void Win()
     {
         if (Finished) return;
+        GameSession.TotalTime += Elapsed;
         if (!string.IsNullOrEmpty(nextScene))
         {
             var p = FindObjectOfType<PlayerController>();

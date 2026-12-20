@@ -3779,10 +3779,10 @@ MonoBehaviour:
   - {fileID: 1313171406}
   - {fileID: 350005084}
   - {fileID: 152488487}
-  patrolSpeed: 2.2
+  patrolSpeed: 3
   chaseSpeed: 5.2
   sightRangeLit: 7.5
-  sightRangeDark: 3
+  sightRangeDark: 5
   sightAngle: 70
   hearSprintRange: 5.5
   hearWalkRange: 3
