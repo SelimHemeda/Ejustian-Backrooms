@@ -1,13 +1,13 @@
 using UnityEngine;
 
-// Put on a Box Collider (Is Trigger) inside the elevator. Disable the component at start;
-// ElevatorButton enables it once the doors are open.
 public class ExitZone : MonoBehaviour
 {
-    void Start() => enabled = false;
+    bool triggered;
 
-    void OnTriggerEnter(Collider other)
+    void OnTriggerStay(Collider other)
     {
-        if (enabled && other.CompareTag("Player")) GameManager.Instance.Win();
+        if (triggered || !other.CompareTag("Player")) return;
+        triggered = true;
+        GameManager.Instance.Win();
     }
 }

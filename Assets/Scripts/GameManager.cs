@@ -6,6 +6,7 @@ public class GameManager : MonoBehaviour
     public static GameManager Instance;
 
     public int fusesRequired = 3;
+    public string nextScene = "";   // leave empty on the LAST level; set to the next level's scene name otherwise
     public ElevatorButton elevator;
     public int FusesCollected { get; private set; }
     public float Elapsed { get; private set; }
@@ -13,7 +14,7 @@ public class GameManager : MonoBehaviour
 
     void Awake() { Instance = this; Time.timeScale = 1f; }
 
-    void Start() => HUD.Instance.SetObjective(FusesCollected, fusesRequired, false);
+    void Start() { if (HUD.Instance != null) HUD.Instance.SetObjective(FusesCollected, fusesRequired, false); }
 
     void Update()
     {
@@ -27,10 +28,20 @@ public class GameManager : MonoBehaviour
         FusesCollected++;
         bool done = FusesCollected >= fusesRequired;
         if (done && elevator) elevator.SetPowered(true);
-        HUD.Instance.SetObjective(FusesCollected, fusesRequired, done);
+        if (HUD.Instance != null) HUD.Instance.SetObjective(FusesCollected, fusesRequired, done);
     }
 
-    public void Win() => End(true);
+    public void Win()
+    {
+        if (Finished) return;
+        if (!string.IsNullOrEmpty(nextScene))
+        {
+            var p = FindObjectOfType<PlayerController>();
+            if (p != null) GameSession.CarriedStamina = p.Stamina;   // stamina carries to the next level
+            SceneManager.LoadScene(nextScene);
+        }
+        else End(true);
+    }
 
     // The entity caught the player: play the jump scare if there is one, then show the end screen
     public void GameOver()
@@ -49,6 +60,6 @@ public class GameManager : MonoBehaviour
         Time.timeScale = 0f;
         Cursor.lockState = CursorLockMode.None;
         Cursor.visible = true;
-        HUD.Instance.ShowEnd(won, Elapsed);
+        if (HUD.Instance != null) HUD.Instance.ShowEnd(won, Elapsed);
     }
 }
